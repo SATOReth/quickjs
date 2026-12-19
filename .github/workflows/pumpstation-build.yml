@@ -1,0 +1,57 @@
+# PumpStation build file (.NET). Put it in your fork as .github/workflows/pumpstation-build.yml
+# When you publish a release, GitHub builds the runner on Windows and adds pumpstation-windows-x64.zip to that release
+# (the whole output folder: the .exe, its DLLs and the files next to it), with a signed record of the exact commit.
+# No secrets are needed. Change only the values under "env" if your project needs it.
+name: PumpStation build
+on:
+  release:
+    types: [published]
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+env:
+  DOTNET_SDK: "10.0.405"   # fixed; a global.json in the repository wins
+  PROJECT: "Jint.Repl/Jint.Repl.csproj"        # the .csproj (or .sln) to publish; empty = the one at the root
+  OUTPUT_DIR: ""     # not used: the publish folder is the output
+  EXTRA_PATHS: ""    # folders or files of the repository to add, comma separated
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6
+        if: hashFiles('global.json') == ''
+        with:
+          dotnet-version: ${{ env.DOTNET_SDK }}
+      - uses: actions/setup-dotnet@v6
+        if: hashFiles('global.json') != ''
+        with:
+          global-json-file: global.json
+      - name: Dependencies (locked when the repository has packages.lock.json)
+        run: |
+          $p = @($env:PROJECT | Where-Object { $_ })
+          $locked = @(Get-ChildItem -Recurse -File -Filter packages.lock.json).Count -gt 0
+          if ($locked) { dotnet restore @p -r win-x64 --locked-mode } else { dotnet restore @p -r win-x64 }
+      - name: Build
+        run: |
+          $p = @($env:PROJECT | Where-Object { $_ })
+          dotnet publish @p -c Release -r win-x64 --self-contained true --no-restore -o pumpstation-out
+      - name: Collect the output folder
+        run: Get-ChildItem pumpstation-out -Recurse -File | Where-Object { $_.Extension -in @('.pdb') } | Remove-Item
+      - name: Zip the output folder
+        run: |
+          if (-not (Get-ChildItem pumpstation-out -Recurse -File -Include *.exe)) { throw "No .exe in the output folder: set OUTPUT_DIR (or CARGO_FEATURES for Rust) under env." }
+          foreach ($p in ($env:EXTRA_PATHS -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })) { Copy-Item $p -Destination pumpstation-out -Recurse -Force }
+          Compress-Archive -Path pumpstation-out\* -DestinationPath pumpstation-windows-x64.zip
+      - uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: pumpstation-windows-x64.zip
+      - name: Add the zip to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$env:TAG" pumpstation-windows-x64.zip --clobber --repo "$env:GITHUB_REPOSITORY"
