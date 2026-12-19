@@ -23,7 +23,7 @@ jobs:
         with:
           submodules: recursive
           persist-credentials: false
-      - name: Configure (dependencies: submodules at their commits; vcpkg.json with its baseline when there is one)
+      - name: Configure (dependencies from submodules at their commits, or vcpkg.json with its baseline)
         run: |
           $extra = @($env:CMAKE_ARGS -split ' ' | Where-Object { $_ })
           if (Test-Path vcpkg.json) { $extra += "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" }
