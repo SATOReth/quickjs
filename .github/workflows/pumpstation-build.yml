@@ -1,4 +1,4 @@
-# PumpStation build file (.NET). Put it in your fork as .github/workflows/pumpstation-build.yml
+# PumpStation build file (CMake). Put it in your fork as .github/workflows/pumpstation-build.yml
 # When you publish a release, GitHub builds the runner on Windows and adds pumpstation-windows-x64.zip to that release
 # (the whole output folder: the .exe, its DLLs and the files next to it), with a signed record of the exact commit.
 # No secrets are needed. Change only the values under "env" if your project needs it.
@@ -11,9 +11,9 @@ permissions:
   id-token: write
   attestations: write
 env:
-  DOTNET_SDK: "10.0.405"   # fixed; a global.json in the repository wins
-  PROJECT: "Jint.Repl/Jint.Repl.csproj"        # the .csproj (or .sln) to publish; empty = the one at the root
-  OUTPUT_DIR: ""     # not used: the publish folder is the output
+  BUILD_CONFIG: Release
+  CMAKE_ARGS: "-DQJS_BUILD_EXAMPLES=OFF"     # extra configure options, space separated (e.g. -DBUILD_TESTS=OFF)
+  OUTPUT_DIR: ""     # empty: what "cmake --install" puts out, or the folder of the first .exe the build made
   EXTRA_PATHS: ""    # folders or files of the repository to add, comma separated
 jobs:
   build:
@@ -23,25 +23,33 @@ jobs:
         with:
           submodules: recursive
           persist-credentials: false
-      - uses: actions/setup-dotnet@v6
-        if: hashFiles('global.json') == ''
-        with:
-          dotnet-version: ${{ env.DOTNET_SDK }}
-      - uses: actions/setup-dotnet@v6
-        if: hashFiles('global.json') != ''
-        with:
-          global-json-file: global.json
-      - name: Dependencies (locked when the repository has packages.lock.json)
+      - name: Configure (dependencies: submodules at their commits; vcpkg.json with its baseline when there is one)
         run: |
-          $p = @($env:PROJECT | Where-Object { $_ })
-          $locked = @(Get-ChildItem -Recurse -File -Filter packages.lock.json).Count -gt 0
-          if ($locked) { dotnet restore @p -r win-x64 --locked-mode } else { dotnet restore @p -r win-x64 }
+          $extra = @($env:CMAKE_ARGS -split ' ' | Where-Object { $_ })
+          if (Test-Path vcpkg.json) { $extra += "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" }
+          cmake -S . -B build -A x64 @extra
       - name: Build
-        run: |
-          $p = @($env:PROJECT | Where-Object { $_ })
-          dotnet publish @p -c Release -r win-x64 --self-contained true --no-restore -o pumpstation-out
+        run: cmake --build build --config $env:BUILD_CONFIG --parallel
       - name: Collect the output folder
-        run: Get-ChildItem pumpstation-out -Recurse -File | Where-Object { $_.Extension -in @('.pdb') } | Remove-Item
+        run: |
+          New-Item -ItemType Directory -Force pumpstation-out | Out-Null
+          if ($env:OUTPUT_DIR) { Copy-Item "$env:OUTPUT_DIR\*" -Destination pumpstation-out -Recurse }
+          else {
+            cmake --install build --config $env:BUILD_CONFIG --prefix pumpstation-out
+            if (-not (Get-ChildItem pumpstation-out -Recurse -File -Include *.exe)) {
+              $exe = Get-ChildItem build -Recurse -File -Filter *.exe | Where-Object { $_.FullName -notmatch 'CMakeFiles' } | Select-Object -First 1
+              if ($exe) { Copy-Item "$($exe.DirectoryName)\*" -Destination pumpstation-out -Recurse }
+            }
+          }
+          Get-ChildItem pumpstation-out -Recurse -File | Where-Object { $_.Extension -in @('.pdb','.ilk','.exp','.lib','.d','.rlib','.rmeta','.obj','.pch','.iobj','.ipdb') } | Remove-Item
+      - name: Visual C++ runtime next to the program
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $ver = Get-ChildItem "$vs\VC\Redist\MSVC" -Directory | Where-Object { $_.Name -match '^[0-9]' } | Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1
+          $crt = Get-ChildItem "$($ver.FullName)\x64" -Directory -Filter 'Microsoft.VC*.CRT' | Select-Object -First 1
+          if (-not $crt) { throw "Visual C++ runtime not found on the build machine." }
+          $dirs = Get-ChildItem pumpstation-out -Recurse -File -Filter *.exe | ForEach-Object { $_.DirectoryName } | Sort-Object -Unique
+          foreach ($d in $dirs) { Get-ChildItem $crt.FullName -File -Filter *.dll | Where-Object { -not (Test-Path (Join-Path $d $_.Name)) } | Copy-Item -Destination $d }
       - name: Zip the output folder
         run: |
           if (-not (Get-ChildItem pumpstation-out -Recurse -File -Include *.exe)) { throw "No .exe in the output folder: set OUTPUT_DIR (or CARGO_FEATURES for Rust) under env." }
